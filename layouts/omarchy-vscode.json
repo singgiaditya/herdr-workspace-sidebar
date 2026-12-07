@@ -1,0 +1,315 @@
+{
+  "id": "r07cae46c8b8b39104491eaaa81f850ec",
+  "cloned_from": {
+    "name": "omarchy",
+    "version": "0.1.20"
+  },
+  "type": "row",
+  "children": [
+    {
+      "id": "root",
+      "type": "column",
+      "children": [
+        {
+          "id": "omarchy-dialog-controller",
+          "type": "block",
+          "content": {
+            "mod": "omarchy-dialog"
+          },
+          "size": {
+            "px": 0
+          }
+        },
+        {
+          "id": "omarchy-close-controller",
+          "type": "block",
+          "content": {
+            "mod": "omarchy-close"
+          },
+          "size": {
+            "px": 0
+          }
+        },
+        {
+          "id": "topbar",
+          "type": "row",
+          "children": [
+            {
+              "id": "bar-left",
+              "type": "block",
+              "content": {
+                "mod": "omarchy-bar",
+                "props": {
+                  "part": "left"
+                }
+              },
+              "size": {
+                "weight": 3
+              },
+              "window_drag": true
+            },
+            {
+              "id": "ai-usage",
+              "type": "block",
+              "content": {
+                "mod": "omarchy-ai-usage",
+                "props": {
+                  "compact": true
+                }
+              },
+              "size": {
+                "weight": 2.5
+              },
+              "window_drag": true
+            },
+            {
+              "id": "bar-right",
+              "type": "block",
+              "content": {
+                "mod": "omarchy-bar",
+                "props": {
+                  "part": "right"
+                }
+              },
+              "size": {
+                "px": 90
+              },
+              "window_drag": true
+            }
+          ],
+          "size": {
+            "px": 30
+          },
+          "background": "chrome",
+          "resizable": false
+        },
+        {
+          "id": "desk",
+          "type": "row",
+          "children": [
+            {
+              "id": "sidebar",
+              "type": "column",
+              "children": [
+                {
+                  "id": "sidebar-lists",
+                  "type": "column",
+                  "children": [
+                    {
+                      "id": "spaces",
+                      "type": "block",
+                      "content": {
+                        "mod": "omarchy-spaces"
+                      },
+                      "size": {
+                        "weight": 1
+                      },
+                      "min": 90,
+                      "background": "chrome",
+                      "border": {
+                        "width": 2,
+                        "color": "border"
+                      }
+                    },
+                    {
+                      "id": "agents",
+                      "type": "block",
+                      "content": {
+                        "mod": "omarchy-agents"
+                      },
+                      "size": {
+                        "weight": 1
+                      },
+                      "min": 90,
+                      "background": "chrome",
+                      "border": {
+                        "width": 2,
+                        "color": "border"
+                      }
+                    }
+                  ],
+                  "size": {
+                    "weight": 1
+                  },
+                  "gap": 10,
+                  "resizable": true
+                },
+                {
+                  "id": "sidebar-footer",
+                  "type": "block",
+                  "content": {
+                    "mod": "omarchy-chrome",
+                    "props": {
+                      "footer": true
+                    }
+                  },
+                  "size": {
+                    "px": 84
+                  },
+                  "background": "chrome",
+                  "border": {
+                    "width": 2,
+                    "color": "border"
+                  }
+                }
+              ],
+              "size": {
+                "px": 243
+              },
+              "min": 44,
+              "max": 480,
+              "gap": 10,
+              "resizable": false
+            },
+            {
+              "id": "work",
+              "type": "column",
+              "children": [
+                {
+                  "id": "tabs",
+                  "type": "block",
+                  "content": {
+                    "mod": "vscode-tabs"
+                  },
+                  "size": {
+                    "px": 36
+                  },
+                  "background": "chrome",
+                  "border": {
+                    "width": 2,
+                    "color": "border"
+                  }
+                },
+                {
+                  "id": "work-body",
+                  "type": "row",
+                  "children": [
+                    {
+                      "id": "main",
+                      "type": "block",
+                      "content": {
+                        "tab": "active",
+                        "pane": {
+                          "header": {
+                            "content": {
+                              "mod": "omarchy-pane"
+                            },
+                            "reveal": "always",
+                            "height": 30,
+                            "position": "top"
+                          },
+                          "background": "background",
+                          "border": {
+                            "width": 2,
+                            "color": "border"
+                          },
+                          "focus": {
+                            "width": 2,
+                            "color": "accent"
+                          },
+                          "radius": 0,
+                          "gap": 10,
+                          "lone": true
+                        }
+                      }
+                    },
+                    {
+                      "id": "panel",
+                      "type": "column",
+                      "children": [
+                        {
+                          "id": "panel-body",
+                          "type": "stack",
+                          "children": [
+                            {
+                              "id": "files",
+                              "type": "block",
+                              "content": {
+                                "mod": "vscode-sidebar"
+                              }
+                            },
+                            {
+                              "id": "changes",
+                              "type": "stack",
+                              "children": [
+                                {
+                                  "id": "changes-view",
+                                  "type": "block",
+                                  "content": {
+                                    "mod": "omarchy-changes",
+                                    "props": {
+                                      "graph": "git-graph"
+                                    }
+                                  }
+                                },
+                                {
+                                  "id": "git-graph",
+                                  "type": "block",
+                                  "content": {
+                                    "mod": "omarchy-changes",
+                                    "props": {
+                                      "view": "graph",
+                                      "back": "changes-view"
+                                    }
+                                  }
+                                }
+                              ],
+                              "active": "changes-view"
+                            }
+                          ],
+                          "active": "changes"
+                        }
+                      ],
+                      "size": {
+                        "px": 475
+                      },
+                      "min": 280,
+                      "max": 900,
+                      "hidden": true,
+                      "background": "chrome",
+                      "border": {
+                        "width": 2,
+                        "color": "border"
+                      }
+                    }
+                  ],
+                  "gap": 10
+                }
+              ],
+              "gap": 10,
+              "resizable": false
+            }
+          ],
+          "padding": 10,
+          "gap": 10,
+          "resizable": true
+        }
+      ],
+      "background": {
+        "image": "backgrounds/desktop/current-acaf721f969fd78aa437dbc74798ca74cc0edee5b350399a30565b20b947afee.jpg",
+        "fit": "cover"
+      },
+      "theme": "tokyo-night",
+      "font": "CaskaydiaMono Nerd Font",
+      "ui_font": "CaskaydiaMono Nerd Font",
+      "terminal_padding": [
+        12,
+        12
+      ],
+      "resizable": false,
+      "titlebar": "none",
+      "traffic_lights": [
+        12,
+        8
+      ],
+      "preview": "layouts/omarchy.svg"
+    }
+  ],
+  "theme": "tokyo-night",
+  "divider": {
+    "width": 1,
+    "color": "border"
+  },
+  "terminal_menu": "omarchy-menu",
+  "toast": "omarchy-toast"
+}
