@@ -97,9 +97,12 @@ export default class VscodeSidebar extends View {
     this.pending = new Set();
     this.marks = {};
     this.selected = null; // { path, dir }
-    this.clipboard = null; // { mode: "copy" | "cut", path, name, dir }
-    this.dragCandidate = null; // { path, name, dir, x, y }
-    this.dragging = null; // { path, name, dir }
+    this.selectedPaths = new Set(); // Set<string>
+    this.anchorPath = null; // string for Shift+Click range
+    this.visibleItems = []; // [{ path, name, dir }] in render order
+    this.clipboard = null; // { mode: "copy" | "cut", items: [{ path, name, dir }] }
+    this.dragCandidate = null; // { items: [{ path, name, dir }], x, y }
+    this.dragging = null; // { items: [{ path, name, dir }] }
     this.dropTarget = null; // string (relative folder path, "" for root)
     this.lastMenuActionId = null;
     this.prompt = null; // { mode: "new-file" | "new-folder" | "rename", targetDir, oldPath, label }
@@ -192,7 +195,9 @@ export default class VscodeSidebar extends View {
       this.pending = new Set();
       this.marks = {};
       this.selected = null;
-      this.menu = null;
+      this.selectedPaths = new Set();
+      this.anchorPath = null;
+      this.visibleItems = [];
       this.prompt = null;
       this.confirmDelete = null;
       this.showFile(null);
@@ -279,6 +284,46 @@ export default class VscodeSidebar extends View {
     return this.selected.dir ? this.selected.path : parentOf(this.selected.path);
   }
 
+  selectItem(item, modifiers, cx) {
+    const ctrl = Boolean(modifiers?.control || modifiers?.platform);
+    const shift = Boolean(modifiers?.shift);
+    if (shift && this.anchorPath && this.visibleItems.length > 0) {
+      const a = this.visibleItems.findIndex(x => x.path === this.anchorPath);
+      const b = this.visibleItems.findIndex(x => x.path === item.path);
+      if (a >= 0 && b >= 0) {
+        const [lo, hi] = a <= b ? [a, b] : [b, a];
+        if (!ctrl) this.selectedPaths.clear();
+        for (let i = lo; i <= hi; i++) this.selectedPaths.add(this.visibleItems[i].path);
+      } else {
+        this.selectedPaths = new Set([item.path]);
+        this.anchorPath = item.path;
+      }
+    } else if (ctrl) {
+      if (this.selectedPaths.has(item.path)) {
+        this.selectedPaths.delete(item.path);
+      } else {
+        this.selectedPaths.add(item.path);
+      }
+      this.anchorPath = item.path;
+    } else {
+      this.selectedPaths = new Set([item.path]);
+      this.anchorPath = item.path;
+    }
+    this.selected = { path: item.path, dir: item.dir };
+    cx?.notify();
+  }
+
+  selectedItems() {
+    if (this.selectedPaths.size === 0) return this.selected ? [{ path: this.selected.path, name: baseOf(this.selected.path), dir: this.selected.dir }] : [];
+    const byPath = new Map(this.visibleItems.map(x => [x.path, x]));
+    const out = [];
+    for (const p of this.selectedPaths) {
+      const found = byPath.get(p);
+      out.push(found ?? { path: p, name: baseOf(p), dir: false });
+    }
+    return out;
+  }
+
   openContextMenu(item) {
     const items = menuItemsFor(item, Boolean(this.clipboard));
     openOverlay({
@@ -295,15 +340,18 @@ export default class VscodeSidebar extends View {
   applyMenuAction(pending, cx) {
     const { action, item } = pending;
     const pasteDir = item.dir ? item.path : parentOf(item.path);
+    const items = this.selectedPaths.has(item.path) && this.selectedPaths.size > 1
+      ? this.selectedItems()
+      : [{ path: item.path, name: item.name, dir: item.dir }];
     if (action === "open") this.showFile(item.path, cx);
     else if (action === "new-file") this.openPrompt("new-file", cx, item);
     else if (action === "new-folder") this.openPrompt("new-folder", cx, item);
-    else if (action === "copy") this.doCopy(item, "copy", cx);
-    else if (action === "cut") this.doCopy(item, "cut", cx);
+    else if (action === "copy") this.doCopy(items, "copy", cx);
+    else if (action === "cut") this.doCopy(items, "cut", cx);
     else if (action === "paste") this.doPaste(pasteDir, cx);
     else if (action === "rename") this.openPrompt("rename", cx, item);
-    else if (action === "copy-path") copyTextToClipboard(`${this.root}/${item.path}`);
-    else if (action === "delete") this.requestDelete(item, cx);
+    else if (action === "copy-path") copyTextToClipboard(items.map(i => `${this.root}/${i.path}`).join("\n"));
+    else if (action === "delete") this.requestDelete(items, cx);
   }
 
   openPrompt(mode, cx, targetItem = null) {
@@ -356,27 +404,25 @@ export default class VscodeSidebar extends View {
     });
   }
 
-  doCopy(item, mode, cx) {
-    this.clipboard = { mode, path: item.path, name: baseOf(item.path), dir: item.dir };
-    this.menu = null;
+  doCopy(items, mode, cx) {
+    const list = Array.isArray(items) ? items : [items];
+    this.clipboard = { mode, items: list.map(it => ({ path: it.path, name: it.name || baseOf(it.path), dir: it.dir })) };
     cx.notify();
   }
 
   doPaste(destRelDir, cx) {
-    if (!this.clipboard || !this.root) return;
+    if (!this.clipboard?.items?.length || !this.root) return;
     const clip = this.clipboard;
-    const src = `${this.root}/${clip.path}`;
     const destDir = destRelDir ? `${this.root}/${destRelDir}` : this.root;
     const on = this.on;
-    this.menu = null;
     cx.spawn(async cx => {
       try {
-        if (clip.mode === "copy") {
-          await copyPath(src, destDir, on);
-        } else {
-          await movePath(src, destDir, on);
-          this.clipboard = null;
+        for (const it of clip.items) {
+          const src = `${this.root}/${it.path}`;
+          if (clip.mode === "copy") await copyPath(src, destDir, on);
+          else await movePath(src, destDir, on);
         }
+        if (clip.mode === "cut") this.clipboard = null;
         if (destRelDir) this.folders.add(destRelDir);
         this.error = null;
         this.refresh(cx);
@@ -411,23 +457,23 @@ export default class VscodeSidebar extends View {
     this.dragCandidate = null;
     this.dragging = null;
     this.dropTarget = null;
-    if (!drag || !this.root) { cx.notify(); return; }
-    const srcRel = drag.path;
-    const srcParent = parentOf(srcRel);
-    if (destRelDir === srcParent || destRelDir === srcRel || (drag.dir && destRelDir.startsWith(srcRel + "/"))) {
-      cx.notify();
-      return;
-    }
-    const srcFull = `${this.root}/${srcRel}`;
+    if (!drag?.items?.length || !this.root) { cx.notify(); return; }
+    const valid = drag.items.filter(it => {
+      const srcParent = parentOf(it.path);
+      return destRelDir !== srcParent && destRelDir !== it.path && !(it.dir && destRelDir.startsWith(it.path + "/"));
+    });
+    if (valid.length === 0) { cx.notify(); return; }
     const destDir = destRelDir ? `${this.root}/${destRelDir}` : this.root;
     const on = this.on;
     cx.spawn(async cx => {
       try {
-        await movePath(srcFull, destDir, on);
-        if (destRelDir) this.folders.add(destRelDir);
-        if (this.selected?.path === srcRel) {
-          this.selected = { path: destRelDir ? `${destRelDir}/${drag.name}` : drag.name, dir: drag.dir };
+        const nextSel = new Set();
+        for (const it of valid) {
+          await movePath(`${this.root}/${it.path}`, destDir, on);
+          nextSel.add(destRelDir ? `${destRelDir}/${it.name}` : it.name);
         }
+        if (destRelDir) this.folders.add(destRelDir);
+        this.selectedPaths = nextSel;
         this.error = null;
         this.refresh(cx);
       } catch (e) {
@@ -440,42 +486,45 @@ export default class VscodeSidebar extends View {
   handleTreeKeyDown(e, cx) {
     if (this.tab !== "explorer" || this.file || this.prompt || this.confirmDelete) return;
     const ks = (e.keystroke || "").toLowerCase();
-    if (ks === "ctrl-c" && this.selected) {
+    const items = this.selectedItems();
+    if (ks === "ctrl-c" && items.length > 0) {
       cx.stop_propagation();
-      this.doCopy({ path: this.selected.path, name: baseOf(this.selected.path), dir: this.selected.dir }, "copy", cx);
-    } else if (ks === "ctrl-x" && this.selected) {
+      this.doCopy(items, "copy", cx);
+    } else if (ks === "ctrl-x" && items.length > 0) {
       cx.stop_propagation();
-      this.doCopy({ path: this.selected.path, name: baseOf(this.selected.path), dir: this.selected.dir }, "cut", cx);
+      this.doCopy(items, "cut", cx);
     } else if ((ks === "ctrl-v" || ks === "ctrl-shift-v") && this.clipboard) {
       cx.stop_propagation();
       this.doPaste(this.targetDir(), cx);
     } else if (ks === "f2" && this.selected) {
       cx.stop_propagation();
       this.openPrompt("rename", cx, { path: this.selected.path, name: baseOf(this.selected.path), dir: this.selected.dir });
-    } else if ((ks === "delete" || ks === "backspace") && this.selected) {
+    } else if ((ks === "delete" || ks === "backspace") && items.length > 0) {
       cx.stop_propagation();
-      this.requestDelete({ path: this.selected.path, name: baseOf(this.selected.path), dir: this.selected.dir }, cx);
+      this.requestDelete(items, cx);
     }
   }
 
-  requestDelete(item, cx) {
-    this.menu = null;
+  requestDelete(items, cx) {
+    const list = Array.isArray(items) ? items : [items];
     this.prompt = null;
-    this.confirmDelete = { path: item.path, name: baseOf(item.path), dir: item.dir };
+    this.confirmDelete = list.map(it => ({ path: it.path, name: it.name || baseOf(it.path), dir: it.dir }));
     cx.notify();
   }
 
   executeDelete(cx) {
-    if (!this.confirmDelete || !this.root) return;
-    const target = `${this.root}/${this.confirmDelete.path}`;
-    const rel = this.confirmDelete.path;
+    if (!this.confirmDelete?.length || !this.root) return;
+    const targets = this.confirmDelete;
     const on = this.on;
     this.confirmDelete = null;
     cx.spawn(async cx => {
       try {
-        await deletePath(target, on);
-        if (this.file === rel) this.showFile(null);
-        if (this.selected?.path === rel) this.selected = null;
+        for (const it of targets) {
+          await deletePath(`${this.root}/${it.path}`, on);
+          if (this.file === it.path) this.showFile(null);
+          this.selectedPaths.delete(it.path);
+          if (this.selected?.path === it.path) this.selected = null;
+        }
         this.error = null;
         this.refresh(cx);
       } catch (e) {
@@ -661,14 +710,18 @@ export default class VscodeSidebar extends View {
   }
 
   rows(prefix, depth, out, t) {
+    if (prefix === "") this.visibleItems = [];
     if (out.length >= TOTAL || depth > 40) return out;
     for (const entry of this.entries.get(prefix) ?? []) {
       if (out.length >= TOTAL) break;
       const path = prefix ? `${prefix}/${entry.name}` : entry.name;
+      this.visibleItems.push({ path, name: entry.name, dir: entry.dir });
       const open = this.folders.has(path);
       const mark = this.marks[`${this.root}/${path}`];
-      const isSelected = this.selected?.path === path;
-      const isCut = (this.clipboard?.mode === "cut" && this.clipboard.path === path) || this.dragging?.path === path;
+      const isSelected = this.selectedPaths.has(path);
+      const isCut =
+        (this.clipboard?.mode === "cut" && this.clipboard.items.some(i => i.path === path)) ||
+        Boolean(this.dragging?.items?.some(i => i.path === path));
       const isDropHere = this.dragging && entry.dir && this.dropTarget === path;
       out.push(
         h_flex().id(`file-${path}`).h(26).flex_none().pl(8 + depth * 16).pr(8).gap(6).items_center().rounded(3).cursor_pointer()
@@ -677,8 +730,15 @@ export default class VscodeSidebar extends View {
           .hover(s => s.bg(isSelected ? t.accent + "2a" : t.foreground + "14"))
           .on_mouse_down("left", (e, cx) => {
             this.handle?.focus();
-            this.selected = { path, dir: entry.dir };
-            this.dragCandidate = { path, name: entry.name, dir: entry.dir, x: e.position.x, y: e.position.y };
+            const item = { path, name: entry.name, dir: entry.dir };
+            const hasMod = Boolean(e.modifiers?.shift || e.modifiers?.control || e.modifiers?.platform);
+            if (hasMod || !this.selectedPaths.has(path) || this.selectedPaths.size <= 1) {
+              this.selectItem(item, e.modifiers, cx);
+            } else {
+              this.selected = { path, dir: entry.dir };
+            }
+            const dragItems = this.selectedPaths.has(path) ? this.selectedItems() : [item];
+            this.dragCandidate = { items: dragItems, x: e.position.x, y: e.position.y };
             cx.notify();
           })
           .on_mouse_move((_e, cx) => {
@@ -703,22 +763,30 @@ export default class VscodeSidebar extends View {
               this.doDropPaths(e.paths, target, cx);
             }
           })
-          .on_click((_e, cx) => {
+          .on_click((e, cx) => {
             if (this.dragging) return;
             this.handle?.focus();
-            entry.dir ? this.toggleFolder(path, cx) : this.showFile(path, cx);
+            if (e.click_count >= 2) {
+              entry.dir ? this.toggleFolder(path, cx) : this.showFile(path, cx);
+            }
           })
           .on_mouse_down("right", (e, cx) => {
             cx.stop_propagation();
             this.handle?.focus();
             const item = { path, name: entry.name, dir: entry.dir };
-            this.selected = { path, dir: entry.dir };
+            if (!this.selectedPaths.has(path)) {
+              this.selectItem(item, null, cx);
+            } else {
+              this.selected = { path, dir: entry.dir };
+            }
             this.openContextMenu(item);
             cx.notify();
           })
           .child(entry.dir
-            ? svg(`mods/vscode-sidebar/chevron-${open ? "down" : "right"}.svg`).size(12).flex_none().text_color(t.dim)
-            : div().w(12).flex_none())
+            ? div().id(`chev-${path}`).w(14).h(20).flex().items_center().justify_center().flex_none()
+                .on_mouse_down("left", (_e, cx) => { cx.stop_propagation(); this.toggleFolder(path, cx); })
+                .child(svg(`mods/vscode-sidebar/chevron-${open ? "down" : "right"}.svg`).size(12).text_color(t.dim))
+            : div().w(14).flex_none())
           .child(image(`mods/vscode-sidebar/icons/${entry.dir ? folderAppearance(entry.name, open) : fileAppearance(entry.name).icon}.svg`).size(15).flex_none())
           .child(div().flex_1().min_w(0).truncate().text_color(isCut ? t.dim : statusColor(mark, t)).child(entry.name))
           .when(Boolean(mark), el => el.child(div().text_size(11).text_color(statusColor(mark, t)).child(mark)))
@@ -759,14 +827,15 @@ export default class VscodeSidebar extends View {
             .child(div().flex_1().min_w(0).child(Input.new(this.promptInput)))
             .child(actionBtn("prompt-ok", "OK", t, cx => this.submitPrompt(cx)))
             .child(actionBtn("prompt-cancel", "✕", t, cx => { this.prompt = null; this.promptInput.blur(); cx.notify(); })))))
-      .when(Boolean(this.confirmDelete), el =>
+      .when(Boolean(this.confirmDelete?.length), el =>
         el.child(h_flex().flex_none().mx(6).mt(4).p(6).gap(6).items_center().rounded(6).bg(t.ansi1 + "18").border(1).border_color(t.ansi1)
-          .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.foreground).child(`Delete "${this.confirmDelete.name}"?`))
+          .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.foreground)
+            .child(this.confirmDelete.length === 1 ? `Delete "${this.confirmDelete[0].name}"?` : `Delete ${this.confirmDelete.length} items?`))
           .child(actionBtn("del-confirm", "Delete", t, cx => this.executeDelete(cx), true))
           .child(actionBtn("del-cancel", "Cancel", t, cx => { this.confirmDelete = null; cx.notify(); }))))
-      .when(Boolean(this.dragging), el =>
+      .when(Boolean(this.dragging?.items?.length), el =>
         el.child(div().flex_none().px(10).py(4).bg(t.accent + "22").border_b(1).border_color(t.accent).text_size(11).text_color(t.accent)
-          .child(`Moving "${this.dragging.name}" → ${this.dropTarget || "(root)"}`)))
+          .child(`Moving ${this.dragging.items.length === 1 ? `"${this.dragging.items[0].name}"` : `${this.dragging.items.length} items`} → ${this.dropTarget || "(root)"}`)))
       .child(v_flex().id("files-tree").flex_1().min_h(0).overflow_y_scrollbar().p(6)
         .on_mouse_move((_e, cx) => {
           if (this.dragging && this.dropTarget !== "") {
@@ -930,7 +999,7 @@ export default class VscodeSidebar extends View {
           const dx = Math.abs(e.position.x - this.dragCandidate.x);
           const dy = Math.abs(e.position.y - this.dragCandidate.y);
           if (dx > 5 || dy > 5) {
-            this.dragging = { path: this.dragCandidate.path, name: this.dragCandidate.name, dir: this.dragCandidate.dir };
+            this.dragging = { items: this.dragCandidate.items };
             cx.notify();
           }
         }
