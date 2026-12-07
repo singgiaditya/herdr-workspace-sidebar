@@ -676,7 +676,7 @@ export default class VscodeSidebar extends View {
           .when(!isDropHere && isSelected, el => el.bg(t.accent + "22"))
           .hover(s => s.bg(isSelected ? t.accent + "2a" : t.foreground + "14"))
           .on_mouse_down("left", (e, cx) => {
-            cx.focus(this.handle);
+            this.handle?.focus();
             this.selected = { path, dir: entry.dir };
             this.dragCandidate = { path, name: entry.name, dir: entry.dir, x: e.position.x, y: e.position.y };
             cx.notify();
@@ -705,12 +705,12 @@ export default class VscodeSidebar extends View {
           })
           .on_click((_e, cx) => {
             if (this.dragging) return;
-            cx.focus(this.handle);
+            this.handle?.focus();
             entry.dir ? this.toggleFolder(path, cx) : this.showFile(path, cx);
           })
           .on_mouse_down("right", (e, cx) => {
             cx.stop_propagation();
-            cx.focus(this.handle);
+            this.handle?.focus();
             const item = { path, name: entry.name, dir: entry.dir };
             this.selected = { path, dir: entry.dir };
             this.openContextMenu(item);
