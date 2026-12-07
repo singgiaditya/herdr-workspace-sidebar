@@ -794,7 +794,7 @@ export default class VscodeSidebar extends View {
       const pending = shared("vscode-sidebar.menuAction");
       if (pending && pending.id !== this.lastMenuActionId) {
         this.lastMenuActionId = pending.id;
-        this.applyMenuAction(pending, cx);
+        cx.spawn(async cx => { this.applyMenuAction(pending, cx); });
       }
     }
     return v_flex().id("vscode-sidebar").size_full().min_h(0).rounded(0).overflow_hidden()
