@@ -98,6 +98,9 @@ export default class VscodeSidebar extends View {
     this.marks = {};
     this.selected = null; // { path, dir }
     this.clipboard = null; // { mode: "copy" | "cut", path, name, dir }
+    this.dragCandidate = null; // { path, name, dir, x, y }
+    this.dragging = null; // { path, name, dir }
+    this.dropTarget = null; // string (relative folder path, "" for root)
     this.lastMenuActionId = null;
     this.prompt = null; // { mode: "new-file" | "new-folder" | "rename", targetDir, oldPath, label }
     this.confirmDelete = null; // { path, name, dir }
@@ -384,6 +387,77 @@ export default class VscodeSidebar extends View {
     });
   }
 
+  doDropPaths(paths, destRelDir, cx) {
+    if (!paths?.length || !this.root) return;
+    const destDir = destRelDir ? `${this.root}/${destRelDir}` : this.root;
+    const on = this.on;
+    cx.spawn(async cx => {
+      try {
+        for (const src of paths) {
+          await copyPath(src, destDir, on);
+        }
+        if (destRelDir) this.folders.add(destRelDir);
+        this.error = null;
+        this.refresh(cx);
+      } catch (e) {
+        this.error = String(e);
+        cx.notify();
+      }
+    });
+  }
+
+  doInternalDrop(destRelDir, cx) {
+    const drag = this.dragging;
+    this.dragCandidate = null;
+    this.dragging = null;
+    this.dropTarget = null;
+    if (!drag || !this.root) { cx.notify(); return; }
+    const srcRel = drag.path;
+    const srcParent = parentOf(srcRel);
+    if (destRelDir === srcParent || destRelDir === srcRel || (drag.dir && destRelDir.startsWith(srcRel + "/"))) {
+      cx.notify();
+      return;
+    }
+    const srcFull = `${this.root}/${srcRel}`;
+    const destDir = destRelDir ? `${this.root}/${destRelDir}` : this.root;
+    const on = this.on;
+    cx.spawn(async cx => {
+      try {
+        await movePath(srcFull, destDir, on);
+        if (destRelDir) this.folders.add(destRelDir);
+        if (this.selected?.path === srcRel) {
+          this.selected = { path: destRelDir ? `${destRelDir}/${drag.name}` : drag.name, dir: drag.dir };
+        }
+        this.error = null;
+        this.refresh(cx);
+      } catch (e) {
+        this.error = String(e);
+        cx.notify();
+      }
+    });
+  }
+
+  handleTreeKeyDown(e, cx) {
+    if (this.tab !== "explorer" || this.file || this.prompt || this.confirmDelete) return;
+    const ks = (e.keystroke || "").toLowerCase();
+    if (ks === "ctrl-c" && this.selected) {
+      cx.stop_propagation();
+      this.doCopy({ path: this.selected.path, name: baseOf(this.selected.path), dir: this.selected.dir }, "copy", cx);
+    } else if (ks === "ctrl-x" && this.selected) {
+      cx.stop_propagation();
+      this.doCopy({ path: this.selected.path, name: baseOf(this.selected.path), dir: this.selected.dir }, "cut", cx);
+    } else if ((ks === "ctrl-v" || ks === "ctrl-shift-v") && this.clipboard) {
+      cx.stop_propagation();
+      this.doPaste(this.targetDir(), cx);
+    } else if (ks === "f2" && this.selected) {
+      cx.stop_propagation();
+      this.openPrompt("rename", cx, { path: this.selected.path, name: baseOf(this.selected.path), dir: this.selected.dir });
+    } else if ((ks === "delete" || ks === "backspace") && this.selected) {
+      cx.stop_propagation();
+      this.requestDelete({ path: this.selected.path, name: baseOf(this.selected.path), dir: this.selected.dir }, cx);
+    }
+  }
+
   requestDelete(item, cx) {
     this.menu = null;
     this.prompt = null;
@@ -594,14 +668,49 @@ export default class VscodeSidebar extends View {
       const open = this.folders.has(path);
       const mark = this.marks[`${this.root}/${path}`];
       const isSelected = this.selected?.path === path;
-      const isCut = this.clipboard?.mode === "cut" && this.clipboard.path === path;
+      const isCut = (this.clipboard?.mode === "cut" && this.clipboard.path === path) || this.dragging?.path === path;
+      const isDropHere = this.dragging && entry.dir && this.dropTarget === path;
       out.push(
         h_flex().id(`file-${path}`).h(26).flex_none().pl(8 + depth * 16).pr(8).gap(6).items_center().rounded(3).cursor_pointer()
-          .when(isSelected, el => el.bg(t.accent + "22"))
+          .when(isDropHere, el => el.bg(t.accent + "38").border(1).border_color(t.accent))
+          .when(!isDropHere && isSelected, el => el.bg(t.accent + "22"))
           .hover(s => s.bg(isSelected ? t.accent + "2a" : t.foreground + "14"))
-          .on_click((_e, cx) => entry.dir ? this.toggleFolder(path, cx) : this.showFile(path, cx))
+          .on_mouse_down("left", (e, cx) => {
+            cx.focus(this.handle);
+            this.selected = { path, dir: entry.dir };
+            this.dragCandidate = { path, name: entry.name, dir: entry.dir, x: e.position.x, y: e.position.y };
+            cx.notify();
+          })
+          .on_mouse_move((_e, cx) => {
+            if (!this.dragging) return;
+            const target = entry.dir ? path : parentOf(path);
+            if (this.dropTarget !== target) {
+              this.dropTarget = target;
+              cx.notify();
+            }
+          })
+          .on_mouse_up("left", (_e, cx) => {
+            if (this.dragging) {
+              cx.stop_propagation();
+              const target = entry.dir ? path : parentOf(path);
+              this.doInternalDrop(target, cx);
+            }
+          })
+          .on_drop((e, cx) => {
+            if (e?.paths?.length) {
+              cx.stop_propagation();
+              const target = entry.dir ? path : parentOf(path);
+              this.doDropPaths(e.paths, target, cx);
+            }
+          })
+          .on_click((_e, cx) => {
+            if (this.dragging) return;
+            cx.focus(this.handle);
+            entry.dir ? this.toggleFolder(path, cx) : this.showFile(path, cx);
+          })
           .on_mouse_down("right", (e, cx) => {
             cx.stop_propagation();
+            cx.focus(this.handle);
             const item = { path, name: entry.name, dir: entry.dir };
             this.selected = { path, dir: entry.dir };
             this.openContextMenu(item);
@@ -655,7 +764,23 @@ export default class VscodeSidebar extends View {
           .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.foreground).child(`Delete "${this.confirmDelete.name}"?`))
           .child(actionBtn("del-confirm", "Delete", t, cx => this.executeDelete(cx), true))
           .child(actionBtn("del-cancel", "Cancel", t, cx => { this.confirmDelete = null; cx.notify(); }))))
-      .child(v_flex().id("files-tree").flex_1().min_h(0).overflow_y_scrollbar().p(6).children(this.rows("", 0, [], t))
+      .when(Boolean(this.dragging), el =>
+        el.child(div().flex_none().px(10).py(4).bg(t.accent + "22").border_b(1).border_color(t.accent).text_size(11).text_color(t.accent)
+          .child(`Moving "${this.dragging.name}" → ${this.dropTarget || "(root)"}`)))
+      .child(v_flex().id("files-tree").flex_1().min_h(0).overflow_y_scrollbar().p(6)
+        .on_mouse_move((_e, cx) => {
+          if (this.dragging && this.dropTarget !== "") {
+            this.dropTarget = "";
+            cx.notify();
+          }
+        })
+        .on_mouse_up("left", (_e, cx) => {
+          if (this.dragging) this.doInternalDrop(this.dropTarget ?? "", cx);
+        })
+        .on_drop((e, cx) => {
+          if (e?.paths?.length) this.doDropPaths(e.paths, "", cx);
+        })
+        .children(this.rows("", 0, [], t))
         .when(Boolean(this.error) || !this.entries.get("")?.length, el =>
           el.child(div().p(8).text_size(12).text_color(t.dim).child(this.error || (this.loading ? "Loading files…" : this.root ? "No files" : "No folder"))))
         .when(this.limited, el =>
@@ -799,6 +924,25 @@ export default class VscodeSidebar extends View {
     }
     return v_flex().id("vscode-sidebar").size_full().min_h(0).rounded(0).overflow_hidden()
       .bg(t.background).text_color(t.foreground).text_size(13).track_focus(this.handle)
+      .on_key_down((e, cx) => this.handleTreeKeyDown(e, cx))
+      .on_window_mouse_move((e, cx) => {
+        if (this.dragCandidate && !this.dragging) {
+          const dx = Math.abs(e.position.x - this.dragCandidate.x);
+          const dy = Math.abs(e.position.y - this.dragCandidate.y);
+          if (dx > 5 || dy > 5) {
+            this.dragging = { path: this.dragCandidate.path, name: this.dragCandidate.name, dir: this.dragCandidate.dir };
+            cx.notify();
+          }
+        }
+      })
+      .on_window_mouse_up("left", (_e, cx) => {
+        if (this.dragCandidate || this.dragging) {
+          this.dragCandidate = null;
+          this.dragging = null;
+          this.dropTarget = null;
+          cx.notify();
+        }
+      })
       .child(h_flex().h(40).flex_none().px(10).gap(6).items_center().border_b(1).border_color(t.border)
         .child(chip("tab-explorer", "Explorer", this.tab === "explorer", t, cx => { this.tab = "explorer"; cx.notify(); }))
         .child(chip("tab-search", "Search", this.tab === "search", t, cx => { this.tab = "search"; this.searchInput.focus(); cx.notify(); }))
