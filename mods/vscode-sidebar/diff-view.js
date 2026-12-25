@@ -5,7 +5,7 @@ import { checking, nextCommand, panes, run, settings, shared, setShared, spaces,
 import { fileAppearance } from "./appearance.js";
 import { loadDiff, loadRepoStatus, gitStage, gitUnstage } from "./git.js";
 import { decorate, layoutFile, layoutRows, pacer, parseDiff, pieces, sideText } from "./diff.js";
-import { isImage, isTextImage, loadImages } from "./images.js";
+import { fitImage, isImage, isTextImage, loadImages, redrawForImage } from "./images.js";
 
 const TARGETS = "vscode-sidebar.diff";
 const REVISION = "vscode-sidebar.gitRevision";
@@ -115,6 +115,7 @@ export class DiffView {
       if (this.closed || this.imagesFor !== wanted) return;
       this.images = images;
       cx.notify();
+      await redrawForImage(cx, () => !this.closed && this.images === images);
     });
   }
 
@@ -352,10 +353,7 @@ export class DiffView {
 
   imageSide(id, title, version, color, t) {
     const box = this.imageBox ?? { width: 300, height: 300 };
-    const scale = version?.width ? Math.min(1, box.width / version.width, box.height / version.height) : 1;
-    const width = version?.width ? version.width * scale : box.width, height = version?.height ? version.height * scale : box.height;
-    const size = version?.bytes === undefined ? "" : version.bytes < 1024 ? `${version.bytes} B` : version.bytes < 1048576 ? `${(version.bytes / 1024).toFixed(1)} KB` : `${(version.bytes / 1048576).toFixed(1)} MB`;
-    const facts = [version?.width ? `${version.width} × ${version.height}` : "", size, scale < 1 ? `${Math.round(scale * 100)}%` : ""].filter(Boolean).join(" · ");
+    const { width, height, facts } = fitImage(version, box);
     return v_flex().flex_1().min_w(0).h_full()
       .child(h_flex().h(28).flex_none().px(12).gap(8).items_center().bg(color + "1c").text_size(11)
         .child(div().flex_none().text_color(color).child(title))
@@ -368,7 +366,7 @@ export class DiffView {
         })
         .child(version?.src
           ? image(version.src).w(width).h(height).flex_none()
-          : div().p(16).text_size(12).text_color(t.dim).child(version?.error ?? "Loading image…")));
+          : div().w_full().p(16).text_center().text_size(12).text_color(t.dim).child(version?.error ?? "Loading image…")));
   }
 
   imageBody(t) {

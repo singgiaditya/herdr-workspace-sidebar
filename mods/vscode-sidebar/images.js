@@ -1,5 +1,5 @@
-// Before/after versions of a changed image. Herdr only draws files from its own folder,
-// so each version is copied (and converted when Herdr can't decode it) into this mod's data folder.
+// Pictures for Explorer and the diff tab. Herdr only draws files from its own folder,
+// so each one is copied (and converted when Herdr can't decode it) into this mod's data folder.
 import { appHome, exec } from "herdr";
 
 const CACHE = "data/vscode-sidebar/images";
@@ -80,6 +80,30 @@ async function loadVersion(command, path, on) {
   } catch (e) {
     return { error: String(e) };
   }
+}
+
+/** An image file as it is on disk: {src, bytes, width?, height?} or {error}. */
+export const loadImageFile = (path, on) => loadVersion(["cat", path], path, on);
+
+/** Herdr decodes pictures in the background and may not draw again once done: ask a few times after showing one. */
+export async function redrawForImage(cx, shown) {
+  for (const wait of [80, 200, 500, 1200]) {
+    await cx.sleep(wait);
+    if (!shown()) return;
+    cx.notify();
+  }
+}
+
+/** How large to draw an image in a box, never enlarged, and its facts as text. */
+export function fitImage(picture, box) {
+  const { width, height, bytes } = picture ?? {};
+  const scale = width ? Math.min(1, box.width / width, box.height / height) : 1;
+  const size = bytes === undefined ? "" : bytes < 1024 ? `${bytes} B` : bytes < 1048576 ? `${(bytes / 1024).toFixed(1)} KB` : `${(bytes / 1048576).toFixed(1)} MB`;
+  return {
+    width: width ? width * scale : box.width,
+    height: width ? height * scale : box.height,
+    facts: [width ? `${width} × ${height}` : "", size, scale < 1 ? `${Math.round(scale * 100)}%` : ""].filter(Boolean).join(" · "),
+  };
 }
 
 /** {before, after}: each {src, bytes, width?, height?}, {error}, or null when that side doesn't exist. */

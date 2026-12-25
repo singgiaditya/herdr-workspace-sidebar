@@ -7,6 +7,8 @@ import { listDirectory, searchFiles, createFile, createFolder, renamePath, copyP
 import { discoverRepos, loadRepoStatus, gitStage, gitUnstage, gitDiscard, gitCommit } from "./git.js";
 import { DiffView, gitChanged, diffTab, diffTabName, gitRevision, setDiffTarget } from "./diff-view.js";
 import { renderScm } from "./scm.js";
+import { MediaPreview, mediaKind } from "./media.js";
+import { fitImage, isImage, isTextImage, loadImageFile, redrawForImage } from "./images.js";
 
 const PER_FOLDER = 500;
 const TOTAL = 5000;
@@ -178,6 +180,7 @@ export default class VscodeSidebar extends View {
 
   close(_cx) {
     this.diff?.close();
+    this.media?.close();
     this.code?.release();
     this.commitInput?.release();
     this.promptInput?.release();
@@ -586,6 +589,10 @@ export default class VscodeSidebar extends View {
   showFile(path, cx) {
     this.code?.release();
     this.code = null;
+    this.media?.close();
+    this.media = null;
+    this.picture = null;
+    this.showPicture = Boolean(path) && isImage(path);
     this.file = path;
     this.fileText = "";
     this.fileError = null;
@@ -595,7 +602,23 @@ export default class VscodeSidebar extends View {
     this.truncated = false;
     if (!path || !cx) return;
     this.selected = { path, dir: false };
+    const kind = mediaKind(path);
+    if (kind) {
+      if (this.on) this.fileError = "Audio and video play only from this computer";
+      else this.media = new MediaPreview(`${this.root}/${path}`, baseOf(path), kind, theme(), cx);
+      return;
+    }
     const context = this.context, root = this.root, on = this.on;
+    if (this.showPicture) {
+      cx.spawn(async cx => {
+        const picture = await loadImageFile(`${root}/${path}`, on);
+        if (this.file !== path || contextKey() !== context) return;
+        this.picture = picture;
+        cx.notify();
+        await redrawForImage(cx, () => this.picture === picture);
+      });
+      if (!isTextImage(path)) return; // An SVG can also be read and edited as text.
+    }
     cx.spawn(async cx => {
       try {
         const text = await readTextFile(`${root}/${path}`, { on });
@@ -887,6 +910,19 @@ export default class VscodeSidebar extends View {
     return out;
   }
 
+  renderPicture(t) {
+    const { src, error } = this.picture ?? {}, { width, height, facts } = fitImage(this.picture, this.pictureBox ?? { width: 300, height: 300 });
+    return v_flex().flex_1().min_h(0)
+      .child(div().id("picture-area").flex_1().min_h(0).w_full().overflow_hidden().flex().items_center().justify_center()
+        .on_size_change((s, cx) => {
+          const zoom = settings().zoom || 1;
+          this.pictureBox = { width: Math.max(1, s.width / zoom - 24), height: Math.max(1, s.height / zoom - 24) };
+          cx.notify();
+        })
+        .child(src ? image(src).w(width).h(height).flex_none() : div().w_full().p(12).text_center().text_size(12).text_color(t.dim).child(error ?? "Loading image…")))
+      .when(Boolean(facts), el => el.child(div().flex_none().px(10).py(6).border_t(1).border_color(t.border).text_size(11).text_color(t.muted).child(facts)));
+  }
+
   renderExplorer(t) {
     if (this.file) {
       return v_flex().flex_1().min_h(0)
@@ -896,11 +932,13 @@ export default class VscodeSidebar extends View {
           .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(t.foreground).child(this.file))
           .when(!this.editing && Boolean(this.code) && isMarkdown(this.file), el =>
             el.child(actionBtn("file-md-preview", this.mdPreview ? "Raw" : "Preview", t, cx => this.toggleMdPreview(cx))))
+          .when(!this.editing && Boolean(this.code) && isImage(this.file), el =>
+            el.child(actionBtn("file-picture", this.showPicture ? "Raw" : "Preview", t, cx => { this.showPicture = !this.showPicture; cx.notify(); })))
           .when(!this.truncated && Boolean(this.code), el =>
             el.child(actionBtn("file-edit-toggle", this.editing ? "Read-only" : "Edit", t, cx => this.toggleEdit(cx))))
           .when(this.editing && this.dirty, el =>
             el.child(actionBtn("file-save", "Save", t, cx => this.saveCurrentFile(cx)))))
-        .child(this.code
+        .child(this.media ? this.media.render(t) : this.showPicture && !this.editing ? this.renderPicture(t) : this.code
           ? (!this.editing && this.mdPreview && isMarkdown(this.file)
             ? v_flex().id("md-preview-scroll").flex_1().min_h(0).overflow_y_scrollbar().p(12).text_size(13).text_color(t.foreground)
               .child(TextView.markdown(`md-preview-${this.file}`, this.fileText).selectable(true))

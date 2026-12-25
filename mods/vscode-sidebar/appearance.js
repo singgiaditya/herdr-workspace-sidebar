@@ -1,3 +1,5 @@
+import { mediaKind } from "./media.js";
+
 export function gitStatus(xy) {
   if (xy.includes("U") || xy === "AA" || xy === "DD") return "U";
   if (xy.includes("D")) return "D";
@@ -86,7 +88,8 @@ const EXTENSIONS = {
 };
 
 export function fileAppearance(path) {
-  const name = path.split("/").pop().toLowerCase();
+  const name = path.split("/").pop().toLowerCase(), media = mediaKind(name);
+  if (media) return { icon: media };
   const icon = name.endsWith(".d.ts") ? "typescript-def" : name.startsWith(".env.") ? "config" : FILES[name] ?? EXTENSIONS[name.split(".").pop()] ?? "_file";
   return { icon };
 }
