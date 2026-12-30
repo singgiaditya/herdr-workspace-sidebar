@@ -3,7 +3,7 @@ import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, Editor, EditorState, Input, InputState, TextView } from "gpui-base";
 import { spaces, panes, focused, exec, readTextFile, watchFolder, theme, settings, window, checking, openOverlay, closeOverlay, props, shared, setShared, run } from "herdr";
 import { fileAppearance, folderAppearance, gitStatus, statusColor } from "./appearance.js";
-import { listDirectory, searchFiles, createFile, createFolder, renamePath, copyPath, movePath, deletePath, saveFileContent, copyTextToClipboard } from "./fs.js";
+import { listDirectory, searchFiles, createFile, createFolder, renamePath, copyPath, movePath, deletePath, saveFileContent, copyTextToClipboard, joinFsPath, normPath } from "./fs.js";
 import { discoverRepos, loadRepoStatus, gitStage, gitUnstage, gitDiscard, gitCommit } from "./git.js";
 import { DiffView, gitChanged, diffTab, diffTabName, gitRevision, setDiffTarget } from "./diff-view.js";
 import { renderScm } from "./scm.js";
@@ -205,7 +205,7 @@ export default class VscodeSidebar extends View {
 
   async loadFolder(path, context) {
     const on = this.on, root = this.root;
-    const entries = await listDirectory(path ? `${root}/${path}` : root, on);
+    const entries = await listDirectory(joinFsPath(root, path), on);
     if (contextKey() !== context || (path && !this.folders.has(path))) return;
     const used = [...this.entries.entries()].filter(([p]) => p !== path).reduce((n, [, e]) => n + e.length, 0);
     this.entries.set(
@@ -261,7 +261,7 @@ export default class VscodeSidebar extends View {
           if (status?.code === 0) {
             for (const entry of status.stdout.split("\0").filter(Boolean).slice(0, TOTAL)) {
               const xy = entry.slice(0, 2);
-              marks[`${top.stdout.trim()}/${entry.slice(3)}`] = gitStatus(xy);
+              marks[normPath(`${top.stdout.trim()}/${entry.slice(3)}`)] = gitStatus(xy);
             }
           }
         }
@@ -383,7 +383,7 @@ export default class VscodeSidebar extends View {
     else if (action === "cut") this.doCopy(items, "cut", cx);
     else if (action === "paste") this.doPaste(pasteDir, cx);
     else if (action === "rename") this.openPrompt("rename", cx, item);
-    else if (action === "copy-path") copyTextToClipboard(items.map(i => `${this.root}/${i.path}`).join("\n"));
+    else if (action === "copy-path") copyTextToClipboard(items.map(i => joinFsPath(this.root, i.path)).join("\n"));
     else if (action === "delete") this.requestDelete(items, cx);
   }
 
@@ -417,8 +417,8 @@ export default class VscodeSidebar extends View {
       return;
     }
     const { mode, targetDir, oldPath } = this.prompt;
-    const prefix = targetDir ? `${this.root}/${targetDir}` : this.root;
-    const fullTarget = `${prefix}/${val}`;
+    const prefix = joinFsPath(this.root, targetDir);
+    const fullTarget = joinFsPath(prefix, val);
     const on = this.on;
     this.prompt = null;
     this.promptInput.blur();
@@ -426,7 +426,7 @@ export default class VscodeSidebar extends View {
       try {
         if (mode === "new-file") await createFile(fullTarget, on);
         else if (mode === "new-folder") await createFolder(fullTarget, on);
-        else if (mode === "rename" && oldPath) await renamePath(`${this.root}/${oldPath}`, fullTarget, on);
+        else if (mode === "rename" && oldPath) await renamePath(joinFsPath(this.root, oldPath), fullTarget, on);
         if (targetDir) this.folders.add(targetDir);
         this.error = null;
         this.refresh(cx);
@@ -446,12 +446,12 @@ export default class VscodeSidebar extends View {
   doPaste(destRelDir, cx) {
     if (!this.clipboard?.items?.length || !this.root) return;
     const clip = this.clipboard;
-    const destDir = destRelDir ? `${this.root}/${destRelDir}` : this.root;
+    const destDir = joinFsPath(this.root, destRelDir);
     const on = this.on;
     cx.spawn(async cx => {
       try {
         for (const it of clip.items) {
-          const src = `${this.root}/${it.path}`;
+          const src = joinFsPath(this.root, it.path);
           if (clip.mode === "copy") await copyPath(src, destDir, on);
           else await movePath(src, destDir, on);
         }
@@ -468,7 +468,7 @@ export default class VscodeSidebar extends View {
 
   doDropPaths(paths, destRelDir, cx) {
     if (!paths?.length || !this.root) return;
-    const destDir = destRelDir ? `${this.root}/${destRelDir}` : this.root;
+    const destDir = joinFsPath(this.root, destRelDir);
     const on = this.on;
     cx.spawn(async cx => {
       try {
@@ -496,13 +496,13 @@ export default class VscodeSidebar extends View {
       return destRelDir !== srcParent && destRelDir !== it.path && !(it.dir && destRelDir.startsWith(it.path + "/"));
     });
     if (valid.length === 0) { cx.notify(); return; }
-    const destDir = destRelDir ? `${this.root}/${destRelDir}` : this.root;
+    const destDir = joinFsPath(this.root, destRelDir);
     const on = this.on;
     cx.spawn(async cx => {
       try {
         const nextSel = new Set();
         for (const it of valid) {
-          await movePath(`${this.root}/${it.path}`, destDir, on);
+          await movePath(joinFsPath(this.root, it.path), destDir, on);
           nextSel.add(destRelDir ? `${destRelDir}/${it.name}` : it.name);
         }
         if (destRelDir) this.folders.add(destRelDir);
@@ -553,7 +553,7 @@ export default class VscodeSidebar extends View {
     cx.spawn(async cx => {
       try {
         for (const it of targets) {
-          await deletePath(`${this.root}/${it.path}`, on);
+          await deletePath(joinFsPath(this.root, it.path), on);
           if (this.file === it.path) this.showFile(null);
           this.selectedPaths.delete(it.path);
           if (this.selected?.path === it.path) this.selected = null;
@@ -611,7 +611,7 @@ export default class VscodeSidebar extends View {
     const context = this.context, root = this.root, on = this.on;
     if (this.showPicture) {
       cx.spawn(async cx => {
-        const picture = await loadImageFile(`${root}/${path}`, on);
+        const picture = await loadImageFile(joinFsPath(root, path), on);
         if (this.file !== path || contextKey() !== context) return;
         this.picture = picture;
         cx.notify();
@@ -621,7 +621,7 @@ export default class VscodeSidebar extends View {
     }
     cx.spawn(async cx => {
       try {
-        const text = await readTextFile(`${root}/${path}`, { on });
+        const text = await readTextFile(joinFsPath(root, path), { on });
         if (this.file !== path || contextKey() !== context) return;
         if (text === null) { this.fileError = "This file is no longer available"; return; }
         if (text.includes("\0")) { this.fileError = "Binary file · no text preview"; return; }
@@ -655,7 +655,7 @@ export default class VscodeSidebar extends View {
   saveCurrentFile(cx) {
     if (!this.file || !this.code || !this.root) return;
     const content = this.code.value();
-    const fullPath = `${this.root}/${this.file}`;
+    const fullPath = joinFsPath(this.root, this.file);
     const on = this.on;
     cx.spawn(async cx => {
       try {
@@ -754,12 +754,13 @@ export default class VscodeSidebar extends View {
   }
 
   openChangedFile(file, cx) {
-    const full = `${this.selectedRepo}/${file.path}`;
-    if (!full.startsWith(this.root + "/")) {
+    const normRoot = normPath(this.root);
+    const normFull = normPath(`${this.selectedRepo}/${file.path}`);
+    if (!normFull.startsWith(normRoot + "/")) {
       this.error = "This file is outside the folder shown in Explorer";
     } else {
       this.tab = "explorer";
-      this.showFile(full.slice(this.root.length + 1), cx);
+      this.showFile(normFull.slice(normRoot.length + 1), cx);
     }
     cx.notify();
   }
@@ -831,7 +832,7 @@ export default class VscodeSidebar extends View {
       const path = prefix ? `${prefix}/${entry.name}` : entry.name;
       this.visibleItems.push({ path, name: entry.name, dir: entry.dir });
       const open = this.folders.has(path);
-      const mark = this.marks[`${this.root}/${path}`];
+      const mark = this.marks[normPath(`${this.root}/${path}`)];
       const isSelected = this.selectedPaths.has(path);
       const isCut =
         (this.clipboard?.mode === "cut" && this.clipboard.items.some(i => i.path === path)) ||
